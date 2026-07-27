@@ -26,8 +26,14 @@ fn main() {
     let mode = args.next().unwrap_or_default();
 
     match mode.as_str() {
-        "router" => run_router(),
+        "router" => run_router(RouterConfig::solo()),
+        "chain-a" => run_router(RouterConfig::chain_a()),
+        "chain-b" => run_router(RouterConfig::chain_b()),
+        "loop-a" => run_router(RouterConfig::loop_a()),
+        "loop-b" => run_router(RouterConfig::loop_b()),
         "inject" => run_inject(),
+        "inject-chain" => run_inject_chain(),
+        "inject-loop" => run_inject_loop(),
         "sink" => {
             let port: u16 = args
                 .next()
@@ -38,14 +44,34 @@ fn main() {
         }
         _ => {
             eprintln!("Usage:");
-            eprintln!("  cargo run -- router");
-            eprintln!("  cargo run -- inject");
+            eprintln!("  cargo run -- router | chain-a | chain-b | loop-a | loop-b");
+            eprintln!("  cargo run -- inject | inject-chain | inject-loop");
             eprintln!("  cargo run -- sink <port>");
         }
     }
 }
 
-fn run_router() {
+/// One egress mapping installed into FIB + Port table
+struct Forward {
+    dst: u8,
+    port_id: u8,
+    port_name: &'static str,
+    peer: SocketAddr,
+}
+
+struct RouterConfig {
+    name: &'static str,
+    listen: SocketAddr,
+    forwards: Vec<Forward>,
+    /// ACL deny rules (src, dst) -> deny/allow
+    denies: Vec<(u8, u8)>,
+}
+
+impl RouterConfig {
+    pub fn solo() -> Self {}
+}
+
+fn run_router(cfg: RouterConfig) {
     let socket = UdpSocket::bind("127.0.0.1:9000").expect("bind router :9000");
     println!("router listening on 127.0.0.1:9000");
 
@@ -176,6 +202,27 @@ fn run_inject() {
             pkt.src, pkt.dst, pkt.ttl, bytes
         );
     }
+}
+
+fn run_inject_chain() {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind inject");
+    let hop_a: SocketAddr = "127.0.0.1:9000".parse().unwrap();
+
+    let pkt = Packet::new(1, 10, 4, b"chain");
+    let bytes = pkt.encode();
+    socket.send_to(&bytes, hop_a).expect("send");
+    println!("inject-chain -> {hop_a} ttl={} bytes={:?}", pkt.ttl, bytes);
+}
+
+fn run_inject_loop() {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind inject");
+    let hop_a: SocketAddr = "127.0.0.1:9000".parse().unwrap();
+
+    // ttl=5 -> at most 5 forwards before dying
+    let pkt = Packet::new(1, 10, 5, b"loop");
+    let bytes = pkt.encode();
+    socket.send_to(&bytes, hop_a).expect("send");
+    println!("inject-loop -> {hop_a} ttl={} bytes={:?}", pkt.ttl, bytes);
 }
 
 fn run_sink(port: u16) {
