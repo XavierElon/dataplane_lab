@@ -33,7 +33,6 @@ pub fn classify(mut pkt: Packet, acl: &Acl, fib: &Fib, counters: &mut Counters) 
         }
     }
 }
-
 // pub fn process_packet(
 //     mut pkt: Packet,
 //     acl: &Acl,

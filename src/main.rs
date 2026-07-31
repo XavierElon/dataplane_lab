@@ -10,7 +10,7 @@ mod tx_job;
 
 use acl::{Acl, AclVerdict};
 use counters::Counters;
-use fib::{Fib, FibAction};
+use fib::{Fib, NextHop};
 use packet::Packet;
 use pipeline::classify;
 use port::Port;
@@ -42,11 +42,15 @@ fn main() {
                 .expect("port must be a number");
             run_sink(port);
         }
+        "failover" => run_router(RouterConfig::failover()),
         _ => {
             eprintln!("Usage:");
-            eprintln!("  cargo run -- router | chain-a | chain-b | loop-a | loop-b");
-            eprintln!("  cargo run -- inject | inject-chain | inject-loop");
-            eprintln!("  cargo run -- sink <port>");
+            eprintln!("  Solo:  cargo run -- router | inject | sink <port>");
+            eprintln!("  Chain: cargo run -- chain-a | chain-b | inject-chain | sink 9101");
+            eprintln!("  Loop:  cargo run -- loop-a | loop-b | inject-loop");
+            eprintln!("  NOTE: Solo / Chain / Loop share ports — run only ONE demo at a time.");
+            eprintln!("  Failover: failover | inject-failover | sink 9101/9102/9103");
+            eprintln!("  NOTE: demos share ports — run only ONE family at a time.");
         }
     }
 }
@@ -57,6 +61,7 @@ struct Forward {
     port_id: u8,
     port_name: &'static str,
     peer: SocketAddr,
+    priority: u8,
 }
 
 struct RouterConfig {
@@ -68,38 +73,166 @@ struct RouterConfig {
 }
 
 impl RouterConfig {
-    pub fn solo() -> Self {}
+    pub fn solo() -> Self {
+        Self {
+            name: "solo",
+            listen: "127.0.0.1:9000".parse().unwrap(),
+            forwards: vec![
+                Forward {
+                    dst: 10,
+                    port_id: 1,
+                    port_name: "gw-earth",
+                    peer: "127.0.0.1:9101".parse().unwrap(),
+                    priority: 1,
+                },
+                Forward {
+                    dst: 20,
+                    port_id: 2,
+                    port_name: "gw-sat",
+                    peer: "127.0.0.1:9102".parse().unwrap(),
+                    priority: 1,
+                },
+            ],
+            denies: vec![(4, 10)],
+        }
+    }
+
+    pub fn chain_a() -> Self {
+        Self {
+            name: "chain-a",
+            listen: "127.0.0.1:9000".parse().unwrap(),
+            forwards: vec![Forward {
+                dst: 10,
+                port_id: 1,
+                port_name: "gw-earth",
+                peer: "127.0.0.1:9101".parse().unwrap(),
+                priority: 1,
+            }],
+            denies: vec![(4, 10)],
+        }
+    }
+
+    /// Second hop: send dst=10 to sink
+    fn chain_b() -> Self {
+        Self {
+            name: "chain-b",
+            listen: "127.0.0.1:9001".parse().unwrap(),
+            forwards: vec![Forward {
+                dst: 10,
+                port_id: 1,
+                port_name: "to-sink",
+                peer: "127.0.0.1:9101".parse().unwrap(),
+                priority: 1,
+            }],
+            denies: vec![],
+        }
+    }
+
+    fn loop_a() -> Self {
+        Self {
+            name: "loop-a",
+            listen: "127.0.0.1:9000".parse().unwrap(),
+            forwards: vec![Forward {
+                dst: 10,
+                port_id: 1,
+                port_name: "to-loop-b",
+                peer: "127.0.0.1:9001".parse().unwrap(),
+                priority: 1,
+            }],
+            denies: vec![],
+        }
+    }
+
+    fn loop_b() -> Self {
+        Self {
+            name: "loop-b",
+            listen: "127.0.0.1:9001".parse().unwrap(),
+            forwards: vec![Forward {
+                dst: 10,
+                port_id: 1,
+                port_name: "to-loop-a",
+                peer: "127.0.0.1:9000".parse().unwrap(),
+                priority: 1,
+            }],
+            denies: vec![],
+        }
+    }
+
+    /// CT / Mockstar style: one dst, three host next hops
+    fn failover() -> Self {
+        Self {
+            name: "failover",
+            listen: "127.0.0.1:9000".parse().unwrap(),
+            forwards: vec![
+                Forward {
+                    dst: 10,
+                    port_id: 1,
+                    port_name: "primary",
+                    peer: "127.0.0.1:9101".parse().unwrap(),
+                    priority: 1,
+                },
+                Forward {
+                    dst: 10,
+                    port_id: 2,
+                    port_name: "secondary",
+                    peer: "127.0.0.1:9102".parse().unwrap(),
+                    priority: 2,
+                },
+                Forward {
+                    dst: 10,
+                    port_id: 3,
+                    port_name: "tertiary",
+                    peer: "127.0.0.1:9103".parse().unwrap(),
+                    priority: 3,
+                },
+            ],
+            denies: vec![],
+        }
+    }
 }
 
 fn run_router(cfg: RouterConfig) {
-    let socket = UdpSocket::bind("127.0.0.1:9000").expect("bind router :9000");
-    println!("router listening on 127.0.0.1:9000");
+    let listen = cfg.listen;
+    let socket = UdpSocket::bind(listen)
+        .unwrap_or_else(|e| panic!("[{}] bind {listen} failed: {e}", cfg.name));
+    println!("[{}] listening on {}", cfg.name, listen);
 
     let mut acl = Acl::new(AclVerdict::Allow);
-    acl.add_rule(4, 10, AclVerdict::Deny);
+
+    for (src, dst) in cfg.denies {
+        acl.add_rule(src, dst, AclVerdict::Deny);
+    }
 
     let mut fib = Fib::new();
-    fib.install(10, FibAction::Forward(1));
-    fib.install(20, FibAction::Forward(2));
-
     let mut ports = HashMap::new();
-    ports.insert(
-        1,
-        Port::new(1, "gw-earth", "127.0.0.1:9101".parse().unwrap()).expect("port 1"),
-    );
-    ports.insert(
-        2,
-        Port::new(2, "gw-sat", "127.0.0.1:9102".parse().unwrap()).expect("port 2"),
-    );
+    // dst -> list of next hops (failover has 3 entries for dst=10)
+    let mut by_dst: HashMap<u8, Vec<NextHop>> = HashMap::new();
 
+    for forward in cfg.forwards {
+        by_dst
+            .entry(forward.dst)
+            .or_default()
+            .push(NextHop::new(forward.port_id, forward.priority));
+
+        ports.insert(
+            forward.port_id,
+            Port::new(forward.port_id, forward.port_name, forward.peer).expect("port"),
+        );
+    }
+
+    for (dst, hops) in by_dst {
+        fib.install_path(dst, hops);
+    }
+
+    let name = cfg.name;
     let counters = Arc::new(Mutex::new(Counters::new()));
 
-    // Bounded queues
     let (to_worker_tx, to_worker_rx) = mpsc::sync_channel::<Packet>(32);
     let (to_tx_tx, to_tx_rx) = mpsc::sync_channel::<TxJob>(32);
 
     // Rx Thread: socket -> decode -> queue
     let counters_rx = Arc::clone(&counters);
+
     thread::spawn(move || {
         let mut buf = [0u8; 2048];
         loop {
@@ -122,7 +255,7 @@ fn run_router(cfg: RouterConfig) {
                 Err(e) => {
                     let mut c = counters_rx.lock().unwrap();
                     c.parse_errors += 1;
-                    println!("PARSE_ERR {:?} raw={:?}", e, &buf[..n]);
+                    println!("[{name}] PARSE_ERR {:?} raw={:?}", e, &buf[..n]);
                 }
             }
         }

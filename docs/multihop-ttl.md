@@ -6,6 +6,15 @@ Related: wire format + `classify` TTL logic in `pipeline.rs`, UDP forwarding in 
 
 ---
 
+## Important: separate demos
+
+**Solo, Chain, and Loop are mutually exclusive** — they share UDP ports `9000` / `9001`.  
+Run only one family at a time. Stop all `dataplane_lab` processes before switching.
+
+Failover (primary/secondary/tertiary) is a **different** lab: see [`failover.md`](failover.md).
+
+---
+
 ## Concepts
 
 ### Blackhole vs loop
