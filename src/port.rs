@@ -50,4 +50,8 @@ impl Port {
         );
         Ok(())
     }
+
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
+    }
 }

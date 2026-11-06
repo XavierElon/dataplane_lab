@@ -4,11 +4,72 @@ use crate::health::{ProbeTarget, spawn_health_checker};
 use crate::port::Port;
 use std::collections::HashMap;
 use std::io::{self, BufRead};
+use std::net::SocketAddr;
 use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const SERVICE_KEY: u8 = 10;
+
+const IDLE: Duration = Duration::from_secs(5);
+
+struct Session {
+    port_id: u8,
+    backend: SocketAddr,
+    socket: UdpSocket,
+    last_seen: Arc<Mutex<Instant>>,
+    alive: Arc<AtomicBool>,
+}
+
+fn spawn_return_path(
+    client: SocketAddr,
+    backend: SocketAddr,
+    vip: Arc<UdpSocket>,
+    last_seen: Arc<Mutex<Instant>>,
+    alive: Arc<AtomicBool>,
+) -> UdpSocket {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind return path");
+    socket
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("session timeout");
+
+    let tx = socket.try_clone().expect("clone session socket");
+
+    thread::spawn(move || {
+        let mut buf = [0u8; 65_535];
+
+        loop {
+            if !alive.load(Ordering::Relaxed) {
+                break;
+            }
+            match socket.recv_from(&mut buf) {
+                Ok((n, from)) if from == backend => {
+                    *last_seen.lock().unwrap() = Instant::now();
+
+                    if vip.send_to(&buf[..n], client).is_err() {
+                        break;
+                    }
+                    println!("[session] {backend} -> {client} ({n} bytes)");
+                }
+                Ok(_) => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        || error.kind() == io::ErrorKind::TimedOut =>
+                {
+                    let idle = last_seen.lock().unwrap().elapsed();
+                    if idle > IDLE || !alive.load(Ordering::Relaxed) {
+                        println!("[session] expire {client} -> {backend}");
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    tx
+}
 
 pub fn run_vip(cfg: RouterConfig) {
     let RouterConfig {
@@ -18,8 +79,8 @@ pub fn run_vip(cfg: RouterConfig) {
         denies: _,
     } = cfg;
 
-    let socket = UdpSocket::bind(listen).unwrap_or_else(|e| panic!("[{name}] bind failed: {e}"));
-
+    let socket =
+        Arc::new(UdpSocket::bind(listen).unwrap_or_else(|e| panic!("[{name}] bind failed: {e}")));
     println!("[{name}] listening on {listen}");
 
     let mut fib = Fib::new();
@@ -95,44 +156,93 @@ pub fn run_vip(cfg: RouterConfig) {
         });
     }
 
-    // Raw UDP dataplane
     let mut buffer = [0_u8; 65_535];
+    let mut sessions: HashMap<SocketAddr, Session> = HashMap::new();
     let mut received = 0_u64;
     let mut forwarded = 0_u64;
     let mut dropped = 0_u64;
 
     loop {
         let (size, source) = socket.recv_from(&mut buffer).expect("receive VIP datagram");
-
         received += 1;
+        let bytes = &buffer[..size];
 
-        // Lock only long enough to perform the lookup
-        let action = fib.lock().unwrap().lookup(SERVICE_KEY);
+        sessions.retain(|_, session| {
+            let fresh = session.last_seen.lock().unwrap().elapsed() < IDLE;
+            let healthy = fib.lock().unwrap().is_port_healthy(session.port_id);
+            if fresh && healthy {
+                true
+            } else {
+                session.alive.store(false, Ordering::Relaxed);
+                false
+            }
+        });
 
-        match action {
-            FibAction::Forward(port_id) => {
-                let Some(port) = ports.get_mut(&port_id) else {
+        if let Some(session) = sessions.get_mut(&source) {
+            *session.last_seen.lock().unwrap() = Instant::now();
+            match session.socket.send_to(bytes, session.backend) {
+                Ok(_) => {
+                    forwarded += 1;
+                    println!(
+                        "[{name}] RX {size} bytes from {source}; stick port {}",
+                        session.port_id
+                    );
+                }
+                Err(error) => {
                     dropped += 1;
-                    println!("DROP: selected port {port_id} does not exist");
-                    continue;
-                };
-
-                match port.transmit_raw(&buffer[..size]) {
-                    Ok(()) => {
-                        forwarded += 1;
-                        println!(
-                            "[{name}] RX {size} bytes from {source}; forwarded via port {port_id}"
-                        );
-                    }
-                    Err(error) => {
-                        dropped += 1;
-                        println!("DROP: TX error on port {port_id}: {error}");
-                    }
+                    println!("DROP: session TX: {error}");
                 }
             }
-            FibAction::Drop => {
+            println!("stats received={received} forwarded={forwarded} dropped={dropped}");
+            continue;
+        }
+
+        let action = fib.lock().unwrap().lookup(SERVICE_KEY);
+        let FibAction::Forward(port_id) = action else {
+            dropped += 1;
+            println!("DROP: no healthy next hop");
+            println!("stats received={received} forwarded={forwarded} dropped={dropped}");
+            continue;
+        };
+
+        let Some(backend) = ports.get(&port_id).map(|port| port.peer()) else {
+            dropped += 1;
+            println!("DROP: selected port {port_id} does not exist");
+            println!("stats received={received} forwarded={forwarded} dropped={dropped}");
+            continue;
+        };
+
+        let last_seen = Arc::new(Mutex::new(Instant::now()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let tx = spawn_return_path(
+            source,
+            backend,
+            Arc::clone(&socket),
+            Arc::clone(&last_seen),
+            Arc::clone(&alive),
+        );
+
+        match tx.send_to(bytes, backend) {
+            Ok(_) => {
+                forwarded += 1;
+                println!(
+                    "[{name}] RX {size} bytes from {source}; new session port {port_id} -> {backend}"
+                );
+                sessions.insert(
+                    source,
+                    Session {
+                        port_id,
+                        backend,
+                        socket: tx,
+                        last_seen,
+                        alive,
+                    },
+                );
+            }
+            Err(error) => {
+                alive.store(false, Ordering::Relaxed);
                 dropped += 1;
-                println!("DROP: no healthy next hop");
+                println!("DROP: TX error on port {port_id}: {error}");
             }
         }
 

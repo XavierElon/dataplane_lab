@@ -108,6 +108,37 @@ pub fn run_raw_sink(port: u16) {
             continue;
         }
 
+        if buf[..n].starts_with(b"ECHO ") {
+            let mut reply = b"ECHO-REPLY ".to_vec();
+            reply.extend_from_slice(&buf[5..n]);
+            socket.send_to(&reply, from).expect("echo reply");
+            println!("RAW SINK {addr} echo -> {from}");
+            continue;
+        }
+
         println!("RAW SINK {addr} got {n} bytes from {from}: {text:?}");
+    }
+}
+
+pub fn run_echo_inject() {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("bind echo inject");
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .expect("echo timeout");
+
+    let vip: SocketAddr = "127.0.0.1:5200".parse().unwrap();
+    let mut buf = [0u8; 2048];
+
+    for i in 0..5 {
+        let payload = format!("ECHO {i}");
+        socket.send_to(payload.as_bytes(), vip).expect("send echo");
+        match socket.recv_from(&mut buf) {
+            Ok((n, from)) => {
+                let text = String::from_utf8_lossy(&buf[..n]);
+                println!("echo-inject #{i} reply from {from}: {text:?}");
+            }
+            Err(error) => println!("echo-inject #{i} no reply: {error}"),
+        }
+        thread::sleep(std::time::Duration::from_millis(400));
     }
 }

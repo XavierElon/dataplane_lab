@@ -85,6 +85,13 @@ impl Fib {
         }
     }
 
+    pub fn is_port_healthy(&self, port_id: u8) -> bool {
+        self.routes
+            .values()
+            .flatten()
+            .any(|hop| hop.port_id == port_id && hop.healthy)
+    }
+
     pub fn status_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for (dst, hops) in &self.routes {

@@ -15,8 +15,8 @@ mod vip;
 
 use config::RouterConfig;
 use inject::{
-    run_inject, run_inject_chain, run_inject_failover, run_inject_loop, run_raw_inject,
-    run_raw_sink, run_sink,
+    run_echo_inject, run_inject, run_inject_chain, run_inject_failover, run_inject_loop,
+    run_raw_inject, run_raw_sink, run_sink,
 };
 use router::run_router;
 use std::env;
@@ -55,6 +55,7 @@ fn main() {
                 .expect("port must be a number");
             run_raw_sink(port);
         }
+        "echo-inject" => run_echo_inject(),
         _ => {
             eprintln!("Usage:");
             eprintln!("  Solo:  cargo run -- router | inject | sink <port>");
@@ -63,6 +64,8 @@ fn main() {
             eprintln!("  NOTE: Solo / Chain / Loop share ports — run only ONE demo at a time.");
             eprintln!("  Failover: failover | inject-failover | sink 9101/9102/9103");
             eprintln!("  NOTE: demos share ports — run only ONE family at a time.");
+            eprintln!("  VIP:   vip | raw-inject | echo-inject | raw-sink 5201/5202/5203");
+            eprintln!("  NOTE: echo-inject uses VIP 5200; raw-sink listens on 5201/5202/5203");
         }
     }
 }
