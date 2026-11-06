@@ -49,16 +49,19 @@ Inspired by systems like Project Kuiper’s software-defined path (terminal ↔ 
 - Pipeline concurrency: RX → channel → worker → channel → TX  
   Deep dive: [`docs/pipeline-concurrency.md`](docs/pipeline-concurrency.md)
 
-**In progress / next (you implement — see docs, not auto-edited src):**
+**In progress / next (you implement — chat + docs, not auto-edited src):**
 
-- **Failover (3 next hops)** — follow [`docs/failover.md`](docs/failover.md) step by step  
-- Then modularize (`config` / `router` / `inject`) as described at the end of that doc  
-- Later: opaque UDP + iperf3; QUIC control  
+- **Quorum of three health checkers** — [`docs/health-checker.md`](docs/health-checker.md)  
+- Later: return path for real `iperf3 -u`  
 
 **Already done:**
 
-- Multi-hop Solo / Chain / Loop — [`docs/multihop-ttl.md`](docs/multihop-ttl.md) (**separate demos**, don’t mix ports)  
-- Concurrency — [`docs/pipeline-concurrency.md`](docs/pipeline-concurrency.md)
+- One health checker — [`docs/health-checker.md`](docs/health-checker.md)  
+- Opaque UDP VIP — [`docs/opaque-vip.md`](docs/opaque-vip.md)  
+- Failover (3 next hops) — [`docs/failover.md`](docs/failover.md)  
+- Multi-hop Solo / Chain / Loop — [`docs/multihop-ttl.md`](docs/multihop-ttl.md)  
+- Concurrency — [`docs/pipeline-concurrency.md`](docs/pipeline-concurrency.md)  
+- Modular `config` / `router` / `inject`
 
 ---
 

@@ -36,4 +36,18 @@ impl Port {
         );
         Ok(())
     }
+
+    pub fn transmit_raw(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.socket.send_to(bytes, self.peer)?;
+        self.tx_count += 1;
+
+        println!(
+            "TX-RAW port = {} ({}) -> {} | bytes={:?}",
+            self.id,
+            self.name,
+            self.peer,
+            bytes.len()
+        );
+        Ok(())
+    }
 }
